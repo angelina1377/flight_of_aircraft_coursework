@@ -1,10 +1,10 @@
-import os
-from datetime import datetime, timezone
+import os # Доступ к переменным окруения
+from datetime import datetime, timezone # Для обработки временных меток из opensky
 from typing import List, Dict, Optional, Any
 
-import psycopg2
-from psycopg2 import extras
-from dotenv import load_dotenv
+import psycopg2 # драйвер для работы с PostgreSQL из Python, позволяет делать SQL запросы
+from psycopg2 import extras # дополнительные утилиты, который возвращает строки результатов как словари(доступ по именам колонок)
+from dotenv import load_dotenv # загружает переменные окружения из файла .env
 
 
 load_dotenv()
@@ -15,6 +15,8 @@ class DBManager:
 
     def __init__(self):
         """Инициализирует параметры подключения к базе данных из .env."""
+        # os.getenv("KEY", "default") — пытается взять значение из переменных окружения
+        # И если его нет, подставляет значение по умолчанию
         self.conn_params = {
             "dbname": os.getenv("DB_NAME", "postgres"),
             "user": os.getenv("DB_USER", "postgres"),
@@ -23,6 +25,7 @@ class DBManager:
             "port": int(os.getenv("DB_PORT", "5432"))
         }
 
+# Вспомогательный метод для выполнения SELECT‑запросов. Префикс _ сигнализирует, что это внутренний метод (не для прямого вызова извне)
     def _execute_query(
         self,
         query: str,
@@ -37,19 +40,19 @@ class DBManager:
         :param fetch: Тип получения результата: all, one или many.
         :return: Результат выполнения запроса.
         """
-        with psycopg2.connect(**self.conn_params) as conn:
+        with psycopg2.connect(**self.conn_params) as conn: # создаёт соединение с БД
             with conn.cursor(
-                cursor_factory=extras.RealDictCursor
+                cursor_factory=extras.RealDictCursor # курсор, который возвращает строки как словари
             ) as cur:
-                cur.execute(query, params)
+                cur.execute(query, params) # безопасное выполнение запроса с передачей параметров
 
                 if fetch == "one":
-                    return cur.fetchone()
+                    return cur.fetchone() # методы курсора для получения результатов
 
                 if fetch == "many":
-                    return cur.fetchmany(100)
+                    return cur.fetchmany(100)# первые 100 строк
 
-                return cur.fetchall()
+                return cur.fetchall() # все строки
 
     def insert_countries(
         self,
@@ -62,7 +65,7 @@ class DBManager:
         """
         with psycopg2.connect(**self.conn_params) as conn:
             with conn.cursor() as cur:
-                for country in countries_data:
+                for country in countries_data:# построчная вставка данных
                     cur.execute(
                         """
                         INSERT INTO countries (
@@ -73,7 +76,7 @@ class DBManager:
                             max_lon
                         )
                         VALUES (%s, %s, %s, %s, %s)
-                        ON CONFLICT (name) DO NOTHING
+                        ON CONFLICT (name) DO NOTHING # Если страна с таким name уже есть,вставка пропускается без ошибки
                         """,
                         (
                             country["name"],
@@ -84,7 +87,7 @@ class DBManager:
                         )
                     )
 
-                conn.commit()
+                conn.commit() # фиксирует транзакцию. Без этого изменения не сохранятся в БД
 
     def get_country_id_by_name(
         self,
@@ -103,14 +106,14 @@ class DBManager:
             WHERE name = %s
             """,
             (country_name,),
-            fetch="one"
+            fetch="one" # ожидается максимум одна
         )
 
-        return row["id"] if row else None
+        return row["id"] if row else None # Возвращает row["id"], если строка найдена, или None
 
     def insert_airplanes(
         self,
-        airplanes_data: List[List[Any]],
+        airplanes_data: List[List[Any]],# входные данные в виде списка списков (типичная структура при чтении CSV или JSON)
         country_id: int
     ) -> Dict[str, int]:
         """
@@ -132,7 +135,7 @@ class DBManager:
 
                 for row in airplanes_data:
 
-                    if len(row) < 14:
+                    if len(row) < 14: # защита от битых строк: если в строке меньше 14 полей, она пропускается
                         skipped_count += 1
                         continue
 
@@ -151,7 +154,7 @@ class DBManager:
                         vertical_rate,
                         squawk,
                         _
-                    ) = row[:14]
+                    ) = row[:14] # извлекает первые 14 значений в именованные переменные
 
                     try:
                         # OpenSky передаёт время как Unix timestamp.
@@ -159,7 +162,7 @@ class DBManager:
                             time_position = datetime.fromtimestamp(
                                 time_position,
                                 tz=timezone.utc
-                            ).replace(tzinfo=None)
+                            ).replace(tzinfo=None) # убирает информацию о часовом поясе, чтобы сохранить в БД «наивное» время
 
                         if last_contact is not None:
                             last_contact = datetime.fromtimestamp(
@@ -189,7 +192,7 @@ class DBManager:
                                 %s, %s, %s, %s, %s, %s, %s,
                                 %s, %s, %s, %s, %s, %s, %s
                             )
-                            ON CONFLICT (icao24) DO NOTHING
+                            ON CONFLICT (icao24) DO NOTHING # защита от дубликатов по уникальному идентификатору борта (icao24)
                             """,
                             (
                                 icao24,
@@ -209,7 +212,8 @@ class DBManager:
                             )
                         )
 
-                        if cur.rowcount == 1:
+                        if cur.rowcount == 1: # атрибут курсора, показывающий количество затронутых строк
+                            # Если rowcount == 1, значит, вставка прошла успешно; иначе — строка была пропущена из‑за конфликта
                             inserted_count += 1
                         else:
                             skipped_count += 1
@@ -218,7 +222,7 @@ class DBManager:
                         # Ошибка одной строки не должна ломать
                         # обработку остальных самолётов.
                         conn.rollback()
-
+                    # простой способ логирования ошибок
                         print(
                             f"Ошибка при вставке самолёта "
                             f"{icao24}: {error}"
@@ -227,7 +231,7 @@ class DBManager:
                         skipped_count += 1
 
             conn.commit()
-
+        # Возврат словаря {"inserted": ..., "skipped": ...} — позволяет вызывающему коду оценить качество загрузки данных
         return {
             "inserted": inserted_count,
             "skipped": skipped_count

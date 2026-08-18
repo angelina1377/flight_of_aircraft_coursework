@@ -1,7 +1,7 @@
-import time
+import time # Nominatim требует соблюдать лимиты частоты запросов
 from typing import Optional, Dict, Any, List
 
-import requests
+import requests #  библиотека для отправки HTTP‑запросов из Python. Здесь она нужна для обращения к API Nominatim
 
 from db_manager import DBManager
 from data_fetchers import DataFetchers
@@ -27,26 +27,26 @@ def get_country_bbox(
              или None, если страна не найдена.
     """
     url = "https://nominatim.openstreetmap.org/search"
-
+# параметров запроса:
     params = {
         "q": country_name,
         "format": "json",
         "limit": 1
     }
-
+# Задаётся заголовок User-Agent. Это обязательное требование Nominatim: сервис должен знать, кто делает запрос
     headers = {
         "User-Agent": "flight_of_aircraft_project"
     }
-
+# Выполняется HTTP GET‑запрос
     response = requests.get(
         url,
         params=params,
         headers=headers,
         timeout=10
     )
-
+# проверяет HTTP‑статус ответа
     response.raise_for_status()
-
+# Преобразует тело ответа (JSON‑строку) в нативные структуры Python (список, словари, числа)
     data = response.json()
 
     if not data:

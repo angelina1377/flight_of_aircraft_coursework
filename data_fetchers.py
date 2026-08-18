@@ -5,8 +5,10 @@ from db_manager import DBManager
 
 class DataFetchers:
     """Содержит SQL-запросы для получения и анализа данных."""
-
-    def __init__(self, db_manager: DBManager):
+    # Его назначение - централизовать все SQL запросы, если изменится схема БД или способ подключения, правки вносятся в одном месте
+    def __init__(self, db_manager: DBManager): # Конструктор класса
+        # Принимает экземпляр DBManager и сохраняет его в атрибут self.db
+        # Класс не создает подключение к БД сам, а получает готовый объект
         """
         Инициализирует объект для выполнения запросов к базе данных.
 
@@ -27,15 +29,15 @@ class DataFetchers:
         query = """
             SELECT
                 c.name,
-                COUNT(a.icao24) AS airplanes_count
-            FROM countries c
-            LEFT JOIN aircraft a
+                COUNT(a.icao24) AS airplanes_count # Выбираем название страны и считаем кол-во записей о самолетах
+            FROM countries c  # Соединяем таблицы
+            LEFT JOIN aircraft a # LEFT JOIN гарантирует, что все страны попадут в результат
                 ON c.id = a.country_id
-            GROUP BY c.id, c.name
-            ORDER BY c.name;
+            GROUP BY c.id, c.name # Группируем по странам, чтобы COUNT сработал
+            ORDER BY c.name; # Сортируем по названию в алфавитном порядке
         """
 
-        return self.db._execute_query(query)
+        return self.db._execute_query(query) # Вызов метода: возвращение в виде списка словарей(каждая строка-словарь с ключами-колонками)
 
     def get_all_aeroplanes(self) -> List[Dict[str, Any]]:
         """
@@ -57,16 +59,16 @@ class DataFetchers:
         query = """
             SELECT AVG(velocity) AS avg_velocity
             FROM aircraft
-            WHERE velocity IS NOT NULL;
+            WHERE velocity IS NOT NULL; # Исключает записи, где скорость не указана
         """
 
         row = self.db._execute_query(
             query,
-            fetch="one"
+            fetch="one" # Указывает DBManager вернуть только 1 строку
         )
 
-        if row and row["avg_velocity"] is not None:
-            return float(row["avg_velocity"])
+        if row and row["avg_velocity"] is not None: # Защищает от случаев, когда в таблице нет записей со скоростью
+            return float(row["avg_velocity"]) # Возвращает
 
         return None
 
@@ -75,6 +77,7 @@ class DataFetchers:
     ) -> List[Dict[str, Any]]:
         """
         Возвращает воздушные суда, скорость которых выше средней.
+        БД вычисляет среднюю скорость, а затем фильтрует строки, где velocity больше этого значения
         """
         query = """
             SELECT a.*
@@ -84,7 +87,7 @@ class DataFetchers:
                 FROM aircraft
                 WHERE velocity IS NOT NULL
             )
-            AND a.velocity IS NOT NULL;
+            AND a.velocity IS NOT NULL; # Нужно, чтобы исключить самолеты без данных о скорости
         """
 
         return self.db._execute_query(query)
@@ -106,10 +109,11 @@ class DataFetchers:
             FROM aircraft
             WHERE callsign ILIKE %s;
         """
-
-        parameter = f"%{keyword}%"
+# Оператор ILIKE  в PostgreSQL выполняетт поиск без учета регистра, %s - заполнитель для параметра
+        parameter = f"%{keyword}%" # Формирует шаблон поиска
+        # % - любой набор символов
 
         return self.db._execute_query(
             query,
-            params=(parameter,)
+            params=(parameter,) # Вместо подстановки строки прямо в SQL, драйвер БД экранирует спецсимволы
         )
