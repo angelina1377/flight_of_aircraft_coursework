@@ -1,93 +1,225 @@
 import time
+from typing import Optional, Dict, Any, List
+
 import requests
-from db_manager import DBManager  # предположим, класс в файле db_manager.py
 
-# --- Конфигурация ---
-DB_CONFIG = {
-    "dbname": "flight_db",
-    "user": "postgres",
-    "password": "твой_пароль",
-    "host": "localhost",
-    "port": 5432,
-}
+from db_manager import DBManager
+from data_fetchers import DataFetchers
 
-COUNTRIES = ["Russia", "Germany", "France", "Italy"]  # минимум 4 страны
 
-def get_country_bbox(country_name: str):
+# Используются 4 страны согласно заданию.
+COUNTRIES = [
+    "Russia",
+    "Germany",
+    "France",
+    "Italy",
+]
+
+
+def get_country_bbox(
+    country_name: str
+) -> Optional[Dict[str, Any]]:
+    """
+    Получает географические границы страны через Nominatim.
+
+    :param country_name: Название страны.
+    :return: Словарь с названием страны и её границами
+             или None, если страна не найдена.
+    """
     url = "https://nominatim.openstreetmap.org/search"
-    params = {"q": country_name, "format": "json", "limit": 1}
-    headers = {"User-Agent": "flight_of_aircraft_project"}
-    r = requests.get(url, params=params, headers=headers)
-    r.raise_for_status()
-    data = r.json()
+
+    params = {
+        "q": country_name,
+        "format": "json",
+        "limit": 1
+    }
+
+    headers = {
+        "User-Agent": "flight_of_aircraft_project"
+    }
+
+    response = requests.get(
+        url,
+        params=params,
+        headers=headers,
+        timeout=10
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
     if not data:
         return None
-    bbox = data[0].get("boundingbox")
-    if bbox:
-        min_lat, max_lat, min_lon, max_lon = map(float, bbox)
-        return {
-            "name": country_name,
-            "min_lat": min_lat,
-            "max_lat": max_lat,
-            "min_lon": min_lon,
-            "max_lon": max_lon,
-        }
-    return None
 
-def get_airplanes_in_bbox(min_lat: float, max_lat: float, min_lon: float, max_lon: float):
+    bounding_box = data[0].get("boundingbox")
+
+    if not bounding_box:
+        return None
+
+    min_lat, max_lat, min_lon, max_lon = map(
+        float,
+        bounding_box
+    )
+
+    return {
+        "name": country_name,
+        "min_lat": min_lat,
+        "max_lat": max_lat,
+        "min_lon": min_lon,
+        "max_lon": max_lon,
+    }
+
+
+def get_airplanes_in_bbox(
+    min_lat: float,
+    max_lat: float,
+    min_lon: float,
+    max_lon: float
+) -> List[List[Any]]:
+    """
+    Получает воздушные суда OpenSky
+    в указанной географической области.
+
+    :param min_lat: Минимальная широта.
+    :param max_lat: Максимальная широта.
+    :param min_lon: Минимальная долгота.
+    :param max_lon: Максимальная долгота.
+    :return: Список воздушных судов.
+    """
     url = "https://opensky-network.org/api/states/all"
+
     params = {
         "lamin": min_lat,
         "lomin": min_lon,
         "lamax": max_lat,
         "lomax": max_lon,
     }
-    r = requests.get(url, params=params)
-    r.raise_for_status()
-    # states: {"time": ..., "states": [[...], [...]]}
-    data = r.json()
+
+    response = requests.get(
+        url,
+        params=params,
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
     return data.get("states", [])
 
-def main():
-    db = DBManager(**DB_CONFIG)
 
-    # 1. Получаем и сохраняем страны
+def main() -> None:
+    """
+    Запускает основной сценарий программы.
+
+    Получает данные о странах через Nominatim,
+    получает воздушные суда через OpenSky,
+    сохраняет данные в PostgreSQL
+    и выполняет аналитические SQL-запросы.
+    """
+    db = DBManager()
+    fetcher = DataFetchers(db)
+
+    # 1. Получение и сохранение стран.
     countries_data = []
-    for name in COUNTRIES:
-        bbox = get_country_bbox(name)
-        if bbox:
-            countries_data.append(bbox)
-            time.sleep(1)  # соблюдаем вежливость к Nominatim
+
+    for country_name in COUNTRIES:
+        try:
+            bbox = get_country_bbox(country_name)
+
+            if bbox:
+                countries_data.append(bbox)
+                print(
+                    f"{country_name}: границы получены"
+                )
+            else:
+                print(
+                    f"{country_name}: границы не найдены"
+                )
+
+        except requests.RequestException as error:
+            print(
+                f"{country_name}: ошибка получения границ: "
+                f"{error}"
+            )
+
+        # Ограничение частоты запросов к Nominatim.
+        time.sleep(1)
+
     db.insert_countries(countries_data)
 
-    # 2. Для каждой страны получаем самолёты и сохраняем
+    # 2. Получение и сохранение воздушных судов.
     for country in countries_data:
-        country_id = db.get_country_id_by_name(country["name"])
-        if not country_id:
+        country_id = db.get_country_id_by_name(
+            country["name"]
+        )
+
+        if country_id is None:
+            print(
+                f"{country['name']}: страна не найдена в БД"
+            )
             continue
 
-        airplanes = get_airplanes_in_bbox(
-            country["min_lat"], country["max_lat"],
-            country["min_lon"], country["max_lon"]
-        )
-        db.insert_airplanes(airplanes, country_id)
-        time.sleep(1)  # тоже полезно для лимитов
+        try:
+            airplanes = get_airplanes_in_bbox(
+                country["min_lat"],
+                country["max_lat"],
+                country["min_lon"],
+                country["max_lon"]
+            )
 
-    # 3. Выводим отчёты (методы из задания)
-    print("Страны и количество самолётов:")
-    for row in db.get_countries_and_aeroplanes_count():
+            result = db.insert_airplanes(
+                airplanes,
+                country_id
+            )
+
+            print(
+                f"{country['name']}: "
+                f"добавлено {result['inserted']}, "
+                f"пропущено {result['skipped']}"
+            )
+
+        except requests.RequestException as error:
+            print(
+                f"{country['name']}: "
+                f"ошибка получения самолётов: {error}"
+            )
+
+        time.sleep(1)
+
+    # 3. Отчёт: страны и количество самолётов.
+    print("\nСтраны и количество самолётов:")
+
+    for row in fetcher.get_countries_and_aeroplanes_count():
         print(row)
 
-    avg_speed = db.get_avg_speed()
-    print(f"Средняя скорость: {avg_speed}")
+    # 4. Отчёт: средняя скорость.
+    avg_speed = fetcher.get_avg_speed()
 
-    print("Самолёты быстрее среднего:")
-    for plane in db.get_aeroplanes_with_higher_speed():
-        print(plane)
+    if avg_speed is not None:
+        print(
+            f"\nСредняя скорость: "
+            f"{avg_speed:.2f}"
+        )
+    else:
+        print("\nСредняя скорость: данных нет")
 
-    print("Самолёты с позывным, содержащим 'AA':")
-    for plane in db.get_aeroplanes_with_keyword("AA"):
-        print(plane)
+    # 5. Самолёты быстрее средней скорости.
+    print("\nСамолёты быстрее среднего:")
+
+    for airplane in fetcher.get_aeroplanes_with_higher_speed():
+        print(airplane)
+
+    # 6. Поиск самолётов по ключевому слову.
+    print(
+        "\nСамолёты с позывным, "
+        "содержащим 'AA':"
+    )
+
+    for airplane in fetcher.get_aeroplanes_with_keyword("AA"):
+        print(airplane)
+
 
 if __name__ == "__main__":
     main()
